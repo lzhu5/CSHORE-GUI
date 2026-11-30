@@ -1020,8 +1020,10 @@ class cshoreIO():
             # in CSHORE, hydro['runup_2_percent'] is the sum of R2% and SWL. This is the total wave runup. Engineers often use the total runup.
             # lzhu subtracts SWL from the total runup in order to get the wave-related part of the runup.
             for ii in range(params['num_steps']):
-                hydro['runup_2_percent'][ii][0] = hydro['runup_2_percent'][ii][0] - hydro['swl'][ii]
-                hydro['runup_mean'][ii][0] = hydro['runup_mean'][ii][0] - hydro['swl'][ii]
+                # hydro['swl'] has shape (num_steps, 1): index [ii, 0] to get a scalar.
+                # (hydro['swl'][ii] is a 1-element array, which newer NumPy refuses to store in one element.)
+                hydro['runup_2_percent'][ii, 0] = hydro['runup_2_percent'][ii, 0] - hydro['swl'][ii, 0]
+                hydro['runup_mean'][ii, 0] = hydro['runup_mean'][ii, 0] - hydro['swl'][ii, 0]
 
         if 'jswl' in self.ODOC_dict.keys():
             hydro['jswl'] = self.ODOC_dict['jswl'].reshape(self.ODOC_dict['jswl'].shape[0], -1)
