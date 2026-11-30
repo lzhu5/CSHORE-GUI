@@ -2,7 +2,10 @@ import ipywidgets as widgets
 from ipywidgets import *
 import pandas as pd
 import numpy as np
+import matplotlib
 import matplotlib.pyplot as plt
+from IPython.display import display, clear_output
+from contextlib import contextmanager
 import io
 import os, subprocess,sys
 from scipy.optimize import fsolve
@@ -12,6 +15,68 @@ from generate_input_file import makeinfile,makeinfile_4_evaluation,runcshore_4_e
 from CMTB_predata import inputOutput_LZ
 import BreakageEvaluation
 import BendingStress_ANNModel
+
+################################################################################################
+# Compatibility helpers (ipywidgets 7/8, Jupyter Notebook 6/7, JupyterLab, VS Code)
+################################################################################################
+
+def read_uploaded_csv(upload_widget, names):
+    """Read the CSV held by a FileUpload widget; return a DataFrame, or None if nothing uploaded.
+
+    ipywidgets 7: value = {filename: {'metadata': {...}, 'content': bytes}}
+    ipywidgets 8: value = ({'name': ..., 'type': ..., 'size': ..., 'content': memoryview, ...},)
+    """
+    value = upload_widget.value
+    files = list(value.values()) if isinstance(value, dict) else list(value)
+    if not files:
+        return None
+    content = bytes(files[-1]['content'])   # memoryview in v8 -> bytes
+    return pd.read_csv(io.BytesIO(content), names=names, header=0)
+
+
+def _using_ipympl():
+    """True when the notebook runs '%matplotlib widget' (ipympl)."""
+    return 'ipympl' in matplotlib.get_backend().lower()
+
+
+@contextmanager
+def _no_autodisplay():
+    """Create figures without the backend auto-displaying them somewhere unexpected."""
+    was_interactive = plt.isinteractive()
+    plt.interactive(False)
+    try:
+        yield
+    finally:
+        plt.interactive(was_interactive)
+
+
+def get_named_figure(name, fresh=False, **kwargs):
+    """Return the figure called `name`. fresh=True discards any existing one first."""
+    if fresh:
+        plt.close(name)
+    with _no_autodisplay():
+        fig = plt.figure(name, **kwargs)
+    return fig
+
+
+def show_figure(fig, replace=False):
+    """Show `fig` in the current output context (call inside `with some_output:`).
+
+    ipympl (%matplotlib widget): an interactive canvas, displayed once and then
+    redrawn in place on later calls.
+    Other backends (e.g. inline): a static image; replace=True clears the
+    current output first, for plots that are updated in place.
+    """
+    if _using_ipympl():
+        if not getattr(fig, '_cshore_displayed', False):
+            display(fig.canvas)
+            fig._cshore_displayed = True
+        fig.canvas.draw_idle()
+    else:
+        if replace:
+            clear_output(wait=True)
+        display(fig)
+
 
 ################################################################################################
 def generate_gridlayout_from_var_dict (var_dict, dependon_string):
@@ -139,18 +204,19 @@ def plotBC_handler(b):
         hydroBCplot_output.clear_output()
 
         if boundary_vars_dict['simu_type']['widget_component'].value==2: # batch run:
-            for filename in boundary_vars_dict['upload_wavefiles']['widget_component'].value:
-                boundary_vars_dict['upload_wavefiles']['value'] = pd.read_csv(
-                    io.BytesIO(boundary_vars_dict['upload_wavefiles']['widget_component'].value[filename]['content']),
-                    names=boundary_vars_dict['upload_wavefiles']['value_traits']['filecontent_str'],
-                    header = 0)
+            df = read_uploaded_csv(boundary_vars_dict['upload_wavefiles']['widget_component'],
+                boundary_vars_dict['upload_wavefiles']['value_traits']['filecontent_str'])
+            if df is None:
+                print("\x1b[31mPlease upload the wave condition file first.\x1b[0m")
+                return
+            boundary_vars_dict['upload_wavefiles']['value'] = df
 
             time=boundary_vars_dict['upload_wavefiles']['value']['time'].values
             Hrms=boundary_vars_dict['upload_wavefiles']['value']['Hrms'].values
             Tp=boundary_vars_dict['upload_wavefiles']['value']['Tp'].values
 
 
-            fig = plt.figure(boundary_vars_dict['plotBC']['figname'],
+            fig = get_named_figure(boundary_vars_dict['plotBC']['figname'], fresh=True,
                 figsize=(6,4), dpi=80)
             ax1 = fig.add_subplot(1,1,1)
             ax2=ax1.twinx()
@@ -159,16 +225,11 @@ def plotBC_handler(b):
             ax1.set_xlabel("time",fontsize=14)
             ax1.set_ylabel("Hrms (m)",color="red",fontsize=14)
             ax2.set_ylabel("Tz (s)",color="blue",fontsize=14)
-            # plt.xlabel('x (m)')
-            # plt.ylabel('Tz (s)')
-            plt.show()
-            fig.canvas.draw_idle()
+            show_figure(fig)
 
 def clear_plotBC_handler(b):
     with hydroBCplot_output:
-        fig = plt.figure(boundary_vars_dict['plotBC']['figname'],
-            figsize=(0.1,0.1))
-        plt.close()
+        plt.close(boundary_vars_dict['plotBC']['figname'])
 
         hydroBCplot_output.clear_output()
 
@@ -192,20 +253,17 @@ def plotzbgui_handler(b):
             print("\x1b[31mCSHORE-VEG allows at most 5000 grids along the transect.\n\n\x1b[0m")
             sys.exit()
         else:
-            fig = plt.figure(bathymetry_vars_dict['plotzb_gui']['figname'],
+            fig = get_named_figure(bathymetry_vars_dict['plotzb_gui']['figname'], fresh=True,
                 figsize=(6,4), dpi=80)
             ax = fig.add_subplot(1,1,1)
             ax.plot(xloc, zb)
-            plt.xlabel('x (m)')
-            plt.ylabel('elevation (m)')
-            plt.show()
-            fig.canvas.draw_idle()
+            ax.set_xlabel('x (m)')
+            ax.set_ylabel('elevation (m)')
+            show_figure(fig)
 
 def clear_plotzbgui_handler(b):
     with zbplot_output:
-        fig = plt.figure(bathymetry_vars_dict['plotzb_gui']['figname'],
-            figsize=(0.1,0.1))
-        plt.close()
+        plt.close(bathymetry_vars_dict['plotzb_gui']['figname'])
 
         zbplot_output.clear_output()
 
@@ -214,11 +272,12 @@ def plotzbupload_handler(b):
     with zbplot_output:
         zbplot_output.clear_output()
 
-        for filename in bathymetry_vars_dict['upload_x_zb']['widget_component'].value:
-            bathymetry_vars_dict['upload_x_zb']['value'] = pd.read_csv(
-                io.BytesIO(bathymetry_vars_dict['upload_x_zb']['widget_component'].value[filename]['content']),
-                names=bathymetry_vars_dict['upload_x_zb']['value_traits']['filecontent_str'],
-                header = 0)
+        df = read_uploaded_csv(bathymetry_vars_dict['upload_x_zb']['widget_component'],
+            bathymetry_vars_dict['upload_x_zb']['value_traits']['filecontent_str'])
+        if df is None:
+            print("\x1b[31mPlease upload the x & zb file first.\x1b[0m")
+            return
+        bathymetry_vars_dict['upload_x_zb']['value'] = df
 
         xloc=bathymetry_vars_dict['upload_x_zb']['value']['x'].values
         zb=bathymetry_vars_dict['upload_x_zb']['value']['zb'].values
@@ -228,20 +287,17 @@ def plotzbupload_handler(b):
             print("\x1b[31mCSHORE-VEG allows at most 5000 grids along the transect.\n\n\x1b[0m")
             sys.exit()
         else:
-            fig = plt.figure(bathymetry_vars_dict['plotzb_upload']['figname'],
+            fig = get_named_figure(bathymetry_vars_dict['plotzb_upload']['figname'], fresh=True,
                 figsize=(6,4), dpi=80)
             ax = fig.add_subplot(1,1,1)
             ax.plot(xloc, zb)
-            plt.xlabel('x (m)')
-            plt.ylabel('elevation (m)')
-            plt.show()
-            fig.canvas.draw_idle()
+            ax.set_xlabel('x (m)')
+            ax.set_ylabel('elevation (m)')
+            show_figure(fig)
 
 def clear_plotzbupload_handler(b):
     with zbplot_output:
-        fig = plt.figure(bathymetry_vars_dict['plotzb_upload']['figname'],
-            figsize=(0.1,0.1))
-        plt.close()
+        plt.close(bathymetry_vars_dict['plotzb_upload']['figname'])
 
         zbplot_output.clear_output()
 
@@ -344,11 +400,10 @@ def makeinfile_handler(b):
                         iaccord_dict['child_dict'][key]['widget_component'].value
 
             if iaccord_dict['child_dict'][key]['value_traits'].get('update_uploadfile'):
-                for filename in iaccord_dict['child_dict'][key]['widget_component'].value:
-                    iaccord_dict['child_dict'][key]['value'] = pd.read_csv(
-                        io.BytesIO(iaccord_dict['child_dict'][key]['widget_component'].value[filename]['content']),
-                        names=iaccord_dict['child_dict'][key]['value_traits']['filecontent_str'],
-                        header = 0)
+                df = read_uploaded_csv(iaccord_dict['child_dict'][key]['widget_component'],
+                    iaccord_dict['child_dict'][key]['value_traits']['filecontent_str'])
+                if df is not None:
+                    iaccord_dict['child_dict'][key]['value'] = df
 
     # merging xxx_vars_dict to one dictionary
     all_vars_dict = physical_processes_vars_dict.copy()
@@ -491,7 +546,8 @@ def update_plot(new_slider_val):
             plottype = spatialplot_vars_dict['plottype']['widget_component'].value
             numofrun = spatialplot_vars_dict['numofwaverun']['widget_component'].value
 
-            fig1 = plt.figure(spatialplot_vars_dict['plottype']['figname'], figsize=(6,4), dpi=80)
+            fig1 = get_named_figure(spatialplot_vars_dict['plottype']['figname'], figsize=(6,4), dpi=80)
+            fig1.clf()
             ax23 = fig1.add_subplot(111)
 
             ax23.clear()
@@ -517,6 +573,7 @@ def update_plot(new_slider_val):
             # ax23.legend([plottype +'\nwave run ' + str(numofrun)], loc="upper right")
             ax23.set_xlabel('x (m)', fontsize="large", fontweight="bold")
             # plt.xlim(vegetation_vars_dict['vegfrom']['value'][0], vegetation_vars_dict['vegto']['value'][0])
+            show_figure(fig1, replace=True)
 
 
         with R2p_output:
@@ -552,7 +609,8 @@ def update_plottype(change):
         savespatialdata_output.clear_output()
 
     with HrmsMWLplot_output:
-        fig1 = plt.figure(spatialplot_vars_dict['plottype']['figname'], figsize=(6,4), dpi=80)
+        fig1 = get_named_figure(spatialplot_vars_dict['plottype']['figname'], figsize=(6,4), dpi=80)
+        fig1.clf()
         ax23 = fig1.add_subplot(111)
 
         ax23.clear()
@@ -577,6 +635,7 @@ def update_plottype(change):
                       fontweight="bold" )
         # ax23.legend([plottype +'\nwave run ' + str(numofrun)], loc="upper right")
         ax23.set_xlabel('x (m)', fontsize="large", fontweight="bold")
+        show_figure(fig1, replace=True)
 
 
 def savespatialdata_handler(b):
@@ -658,6 +717,7 @@ def savetemporaldata_handler(b):
         CSHORE_outputs = {'x':[], 'Hrms': [], 'MWL': [], 'Cd':[], 'ESH':[], 'EBH':[], 'EPH': []}
 
         df_all = pd.DataFrame(CSHORE_outputs)
+        gage_rows = []
 
         for irun in range(1, num_of_allrun+1):
             xgrid=hydro0['x'][irun-1][:]
@@ -686,7 +746,11 @@ def savetemporaldata_handler(b):
             df = df.reindex(df.index.union(xx)).sort_index(ascending=True).interpolate(method='index')
             df = df.reset_index() # remember to reset index (otherwise, 'x' column cannot be find)
             gagevars = df.loc[df['x']==gageloc]
-            df_all = df_all.append(gagevars, ignore_index=True)
+            gage_rows.append(gagevars)
+
+        # DataFrame.append was removed in pandas 2.0; concatenate the rows once instead.
+        if gage_rows:
+            df_all = pd.concat(gage_rows, ignore_index=True)
 
         # shift index from 0:13 to 1:14 so that it will correspond to run number
         df_all.index = np.arange(1, len(df_all)+1)
@@ -730,9 +794,7 @@ def savetemporaldata_handler(b):
 
 def clearplot_handler(b):
     with HrmsMWLplot_output:
-        fig = plt.figure(spatialplot_vars_dict['plottype']['figname'],
-            figsize=(0.1,0.1))
-        plt.close()
+        plt.close(spatialplot_vars_dict['plottype']['figname'])
         HrmsMWLplot_output.clear_output()
 
     with savespatialdata_output:
@@ -757,11 +819,10 @@ def prepareinputs_4_evaluation():
                         iaccord_dict['child_dict'][key]['widget_component'].value
 
             if iaccord_dict['child_dict'][key]['value_traits'].get('update_uploadfile'):
-                for filename in iaccord_dict['child_dict'][key]['widget_component'].value:
-                    iaccord_dict['child_dict'][key]['value'] = pd.read_csv(
-                        io.BytesIO(iaccord_dict['child_dict'][key]['widget_component'].value[filename]['content']),
-                        names=iaccord_dict['child_dict'][key]['value_traits']['filecontent_str'],
-                        header = 0)
+                df = read_uploaded_csv(iaccord_dict['child_dict'][key]['widget_component'],
+                    iaccord_dict['child_dict'][key]['value_traits']['filecontent_str'])
+                if df is not None:
+                    iaccord_dict['child_dict'][key]['value'] = df
 
     # merging xxx_vars_dict to one dictionary
     all_vars_dict = physical_processes_vars_dict.copy()
@@ -837,9 +898,7 @@ def func_bendingmoment_LWT(a, k):
 def clearevaluationplot_handler(b):
     with evaluation_output:
 
-        fig11 = plt.figure(evaluationresults_vars_dict['evaluation']['figname'],
-            figsize=(6,4), dpi=80)
-        plt.close()
+        plt.close(evaluationresults_vars_dict['evaluation']['figname'])
         evaluation_output.clear_output()
 
     with saveevaluation_output:
@@ -1048,7 +1107,8 @@ def evaluate_veg_breakage(b):
 
             # plot evaluation results
             irun_4_plot = 0
-            fig11 = plt.figure(evaluationresults_vars_dict['evaluation']['figname'], figsize=(6,4), dpi=80)
+            fig11 = get_named_figure(evaluationresults_vars_dict['evaluation']['figname'], fresh=True,
+                figsize=(6,4), dpi=80)
 
             ax88 = fig11.add_subplot(211)
             ax88.clear()
@@ -1071,6 +1131,7 @@ def evaluate_veg_breakage(b):
             ax77.plot(xloc_all[irun_4_plot], breakage_fraction)
             ax77.set_ylabel('breakage fraction', fontsize="large", fontweight="bold")
             ax77.set_xlabel('x (m)', fontsize="large", fontweight="bold")
+            show_figure(fig11)
     else:
         print('must be single wave condition.')
 
@@ -1314,13 +1375,13 @@ physical_processes_vars_dict =  {
                 'options': [('yes', 1), ('no', 0)],
                 'update_int_float_value': True},
             'output_widget': False},
-    'gamma':{'value': [0.7], 'label': 'Wave breaking ratio $\gamma = H_{rms}/h$:',
+    'gamma':{'value': [0.7], 'label': 'Wave breaking ratio $\\gamma = H_{rms}/h$:',
         'widget_func': generate_FloatText,
-        'tooltip': '$\gamma$: 0.5 ~ 1.0',
+        'tooltip': '$\\gamma$: 0.5 ~ 1.0',
         'info_button': True,
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True}},
-    'rwh':{'value': [0.02], 'label': 'Runup wire height $\delta_r$ (m):',
+    'rwh':{'value': [0.02], 'label': 'Runup wire height $\\delta_r$ (m):',
         'widget_func': generate_FloatText,
         'tooltip': '0.01 m (small-scale experiments) ~ 0.1 m (prototype beaches and structures)',
         'info_button': True,
@@ -1402,7 +1463,7 @@ morphology_vars_dict =  {
             'update_int_float_value': True},
         'dependon': ['movablebed']},
     'tanphi':{'value': [0.36], 'label': 'tangent (sediment friction angle):',
-        'tooltip': '$tan\phi$: typically 0.36', 'widget_func': generate_FloatText,
+        'tooltip': '$tan\\phi$: typically 0.36', 'widget_func': generate_FloatText,
         'info_button': True,
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},
@@ -1668,7 +1729,7 @@ boundary_vars_dict = {
         'dependon': ['none'] },
     'Hrms':{'value': [0.23], 'label': 'Wave height $H_{rms}$ (m):',
         'widget_func': generate_FloatText,
-        'tooltip': '$H_{rms}=H_{m0}/\sqrt{2}$',
+        'tooltip': '$H_{rms}=H_{m0}/\\sqrt{2}$',
         'info_button': True,
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},
@@ -1680,14 +1741,14 @@ boundary_vars_dict = {
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},
         'dependon': ['singlerun'] },
-    'waveangle':{'value': [0.0], 'label': 'Wave angle relative to shore normal ($^{\circ}$):',
+    'waveangle':{'value': [0.0], 'label': 'Wave angle relative to shore normal ($^{\\circ}$):',
         'widget_func': generate_FloatText,
-        'tooltip': '-80$^{\circ}$ ~ 80$^{\circ}$',
+        'tooltip': '-80$^{\\circ}$ ~ 80$^{\\circ}$',
         'info_button': True,
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},
         'dependon': ['singlerun'] },
-    'wsetup':{'value': [0.0], 'label': 'Mean water level $\overline {\eta}$ (m):',
+    'wsetup':{'value': [0.0], 'label': 'Mean water level $\\overline {\\eta}$ (m):',
         'widget_func': generate_FloatText,
         'tooltip': 'see sketch below',
         'info_button': True,
@@ -1762,7 +1823,7 @@ bathymetry_vars_dict = {
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},
         'dependon': ['guigenerated'] },
-    'dx':{'value': [0.5], 'label': 'Grid size $\Delta x$ (m):',
+    'dx':{'value': [0.5], 'label': 'Grid size $\\Delta x$ (m):',
         'widget_func': generate_FloatText,
         'tooltip': 'CSHORE-VEG allows at most 5000 grids along the transect.',
         'info_button': True,
@@ -1971,14 +2032,14 @@ vegstatistics_vars_dict =  {
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True}, },
     'meanflexuralstrength':{'value': [8000000],
-        'label': 'MEAN ($\sigma_{flex}$) (Pa):',
+        'label': 'MEAN ($\\sigma_{flex}$) (Pa):',
         'widget_func': generate_FloatText,
         'tooltip': 'mean flexural strength (Pa).',
         'info_button': True,
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True}, },
     'stdflexuralstrength':{'value': [4600000],
-        'label': 'SD ($\sigma_{flex}$) (Pa):',
+        'label': 'SD ($\\sigma_{flex}$) (Pa):',
         'widget_func': generate_FloatText,
         'tooltip': 'standard deviation of flexural strength (Pa).',
         'info_button': True,
@@ -1992,14 +2053,14 @@ vegstatistics_vars_dict =  {
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},},
     'corrcoeff_hv_flex':{'value': [-0.2],
-        'label': "$r(h_v, \sigma_{flex})$:",
+        'label': "$r(h_v, \\sigma_{flex})$:",
         'widget_func': generate_FloatText,
         'tooltip': "Correlation coefficient between stem height and flexural strength.",
         'info_button': True,
         'value_traits': {'data_type': 'array',
             'update_int_float_value': True},},
     'corrcoeff_bv_flex':{'value': [-0.4],
-        'label': "$r(b_v, \sigma_{flex})$:",
+        'label': "$r(b_v, \\sigma_{flex})$:",
         'widget_func': generate_FloatText,
         'tooltip': "Correlation coefficient between stem width and flexural strength.",
         'info_button': True,
@@ -2133,7 +2194,7 @@ bathymetry_vars_dict['clear_plotzb_upload']['widget_component'].on_click(clear_p
 
 # the reason to have two handler for plotzb is:
 # In order to update on existing figure instead of plotting extra figure, I
-# used %matplotlib notebook and fixed figure ID. Thus, if I switch between "gui" and 'upload',
+# used %matplotlib notebook (now %matplotlib widget / ipympl) and fixed figure ID. Thus, if I switch between "gui" and 'upload',
 # the figure will be gone and will not show up. Note that using %matplotlib inline
 # and varying figure ID (fig = plt.figure()), this won't be a problem. However, you will have
 # one figure every time you hit the plotzb button.

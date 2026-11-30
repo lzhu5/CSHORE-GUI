@@ -1,0 +1,23 @@
+# Conda environment for the CSHORE-VEG GUI (updated November 2026)
+# Versions pinned to the set tested on Windows 11 in November 2026.
+# Each pin fixes the major.minor version; conda may install newer bug-fix
+# releases (e.g. numpy 2.5.x) and resolves all other packages automatically.
+#
+# Create:    conda env create -f cshoreveg_environment.yml
+# Activate:  conda activate cshoreveg
+# Launch:    jupyter notebook   (from the CSHORE_VEG package folder)
+
+name: cshoreveg
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - notebook=7.6
+  - ipykernel=7.4
+  - ipywidgets=8.1
+  - ipympl=0.10
+  - ipyfilechooser=0.6
+  - numpy=2.5
+  - pandas=3.1
+  - scipy=1.18
+  - matplotlib=3.11
